@@ -9,12 +9,12 @@ Edit INPUT_PDF below for the simplest use, or run:
 from __future__ import annotations
 
 import argparse
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Iterable
-
-import pdfplumber
-from pdfminer.high_level import extract_text
 
 
 # Simple mode: put your PDF path here and run `python3 impactdown.py`.
@@ -26,111 +26,122 @@ OUTPUT_MD: str | None = None
 # Page comments make it easier to find where extracted text came from.
 INCLUDE_PAGE_COMMENTS = True
 
+INSTALL_HINT = (
+    "pdftotext was not found. Install poppler-utils "
+    "(Debian and Ubuntu: sudo apt install poppler-utils; "
+    "macOS with Homebrew: brew install poppler)."
+)
+
+# A gap of three or more spaces inside a line means pdftotext lined text up in
+# columns: a table, a form or a multi-column page.
+COLUMN_GAP = re.compile(r"\S {3,}\S")
+BULLET = re.compile(r"^(\s*[\u2022\u25aa\u25cf\u2013\u2014*\-\u00b7])\s+")
+# A line indented this many characters past the page's left edge is a cell of
+# a column further right (the rest of its row is blank).
+COLUMN_INDENT = 12
+# Lines that are not lined up may sit between two that are (a wrapped cell).
+MAX_LINES_BETWEEN_ROWS = 2
+
 
 class ConversionError(Exception):
     """Raised when a PDF cannot be converted cleanly."""
 
 
-def normalize_cell(value: object) -> str:
-    """Return a Markdown-safe table cell."""
-    if value is None:
-        return ""
+def run_pdftotext(pdf_path: Path) -> str:
+    """Return the PDF's text with its layout kept, pages separated by form feeds."""
+    executable = shutil.which("pdftotext")
+    if executable is None:
+        raise ConversionError(INSTALL_HINT)
 
-    text = str(value)
-    text = " ".join(text.split())
-    text = text.replace("\\", "\\\\")
-    text = text.replace("|", "\\|")
-    return text
+    result = subprocess.run(
+        [executable, "-layout", "-enc", "UTF-8", str(pdf_path), "-"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ConversionError(f"pdftotext could not read {pdf_path}: {detail}")
+
+    return result.stdout.decode("utf-8", errors="replace")
 
 
-def table_to_markdown(table: list[list[object]]) -> str:
-    """Convert a pdfplumber table into GitHub-style Markdown."""
-    rows = [
-        [normalize_cell(cell) for cell in row]
-        for row in table
-        if row and any(normalize_cell(cell) for cell in row)
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def is_aligned(line: str, page_indent: int) -> bool:
+    """True when a line has text lined up in columns."""
+    if indent_of(line) >= page_indent + COLUMN_INDENT:
+        return True
+    return bool(COLUMN_GAP.search(BULLET.sub(r"\1 ", line)))
+
+
+def find_aligned_runs(lines: list[str]) -> list[tuple[int, int]]:
+    """Return (start, end) ranges of lines that form a table-like block.
+
+    A block holds at least two lined-up lines, with at most
+    MAX_LINES_BETWEEN_ROWS other lines between two of them.
+    """
+    page_indent = min((indent_of(line) for line in lines if line.strip()), default=0)
+    aligned = [
+        index for index, line in enumerate(lines) if line.strip() and is_aligned(line, page_indent)
     ]
-    if not rows:
-        return ""
-
-    width = max(len(row) for row in rows)
-    rows = [row + [""] * (width - len(row)) for row in rows]
-
-    header = rows[0]
-    separator = ["---"] * width
-    body = rows[1:]
-
-    markdown_rows = [
-        "| " + " | ".join(header) + " |",
-        "| " + " | ".join(separator) + " |",
-    ]
-    markdown_rows.extend("| " + " | ".join(row) + " |" for row in body)
-    return "\n".join(markdown_rows)
+    runs: list[tuple[int, int]] = []
+    group: list[int] = []
+    for index in aligned:
+        if group and index - group[-1] - 1 > MAX_LINES_BETWEEN_ROWS:
+            if len(group) >= 2:
+                runs.append((group[0], group[-1] + 1))
+            group = []
+        group.append(index)
+    if len(group) >= 2:
+        runs.append((group[0], group[-1] + 1))
+    return runs
 
 
-def extract_region_text(
-    page: pdfplumber.page.Page, top: float, bottom: float
-) -> str:
-    """Extract text from a full-width vertical slice of a page."""
-    if bottom <= top:
-        return ""
-
-    bbox = (page.bbox[0], top, page.bbox[2], bottom)
-    return (page.crop(bbox).extract_text(layout=False) or "").strip()
+def dedent(lines: list[str]) -> list[str]:
+    """Remove the indentation all non-blank lines share."""
+    indents = [indent_of(line) for line in lines if line.strip()]
+    cut = min(indents, default=0)
+    return [line[cut:] for line in lines]
 
 
-def extract_page_markdown(page: pdfplumber.page.Page, page_number: int) -> str:
-    """Extract readable Markdown-ish content from one PDF page."""
+def fenced(lines: list[str]) -> str:
+    """Keep lined-up text as it is, in a fenced block."""
+    body = "\n".join(dedent(lines)).strip("\n")
+    fence = "```"
+    while fence in body:
+        fence += "`"
+    return f"{fence}text\n{body}\n{fence}"
+
+
+def prose(lines: list[str]) -> list[str]:
+    """Join a page's plain lines, one line per text line, paragraphs apart."""
     chunks: list[str] = []
-
-    if INCLUDE_PAGE_COMMENTS:
-        chunks.append(f"<!-- Page {page_number} -->")
-
-    tables = sorted(page.find_tables(), key=lambda table: (table.bbox[1], table.bbox[0]))
-    if tables:
-        cursor = page.bbox[1]
-        for table in tables:
-            x0, top, x1, bottom = table.bbox
-            if x1 <= x0 or bottom <= top:
-                continue
-
-            text_before = extract_region_text(page, cursor, top)
-            if text_before:
-                chunks.append(text_before)
-
-            table_md = table_to_markdown(table.extract())
-            if table_md:
-                chunks.append(table_md)
-
-            cursor = max(cursor, bottom)
-
-        text_after = extract_region_text(page, cursor, page.bbox[3])
-        if text_after:
-            chunks.append(text_after)
-    else:
-        text = page.extract_text(layout=False) or ""
-        text = text.strip()
+    paragraph: list[str] = []
+    for line in lines:
+        text = " ".join(line.split())
         if text:
-            chunks.append(text)
-
-    return "\n\n".join(chunks).strip()
-
-
-def extract_with_pdfplumber(pdf_path: Path) -> str:
-    """Extract text and simple tables with pdfplumber."""
-    pages: list[str] = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for index, page in enumerate(pdf.pages, start=1):
-            page_md = extract_page_markdown(page, index)
-            if page_md:
-                pages.append(page_md)
-    return "\n\n".join(pages).strip()
+            paragraph.append(text)
+        elif paragraph:
+            chunks.append("\n".join(paragraph))
+            paragraph = []
+    if paragraph:
+        chunks.append("\n".join(paragraph))
+    return chunks
 
 
-def extract_with_pdfminer(pdf_path: Path) -> str:
-    """Plain text fallback for PDFs pdfplumber cannot parse well."""
-    text = extract_text(str(pdf_path)) or ""
-    return text.strip()
+def page_to_markdown(page_text: str) -> list[str]:
+    """Turn one page of pdftotext -layout output into Markdown chunks."""
+    lines = [line.rstrip() for line in page_text.splitlines()]
+    chunks: list[str] = []
+    cursor = 0
+    for start, end in find_aligned_runs(lines):
+        chunks.extend(prose(lines[cursor:start]))
+        chunks.append(fenced(lines[start:end]))
+        cursor = end
+    chunks.extend(prose(lines[cursor:]))
+    return chunks
 
 
 def convert_pdf_to_markdown(pdf_path: Path) -> str:
@@ -142,22 +153,27 @@ def convert_pdf_to_markdown(pdf_path: Path) -> str:
     if pdf_path.suffix.lower() != ".pdf":
         raise ConversionError(f"Input file must end with .pdf: {pdf_path}")
 
-    try:
-        markdown = extract_with_pdfplumber(pdf_path)
-    except Exception as exc:
-        print(f"pdfplumber failed, falling back to pdfminer.six: {exc}", file=sys.stderr)
-        markdown = ""
+    pages = run_pdftotext(pdf_path).split("\f")
+    if pages and not pages[-1].strip():
+        pages.pop()  # pdftotext ends the last page with a form feed too
 
-    if not markdown:
-        markdown = extract_with_pdfminer(pdf_path)
+    blocks: list[str] = []
+    found_text = False
+    for number, page_text in enumerate(pages, start=1):
+        chunks = page_to_markdown(page_text)
+        found_text = found_text or bool(chunks)
+        if INCLUDE_PAGE_COMMENTS:
+            chunks.insert(0, f"<!-- Page {number} -->")
+        if chunks:
+            blocks.append("\n\n".join(chunks))
 
-    if not markdown:
+    if not found_text:
         raise ConversionError(
             "No text was extracted. This may be a scanned/image-only PDF; "
             "v1 does not include OCR."
         )
 
-    return markdown.rstrip() + "\n"
+    return "\n\n".join(blocks).rstrip() + "\n"
 
 
 def default_output_path(pdf_path: Path) -> Path:
