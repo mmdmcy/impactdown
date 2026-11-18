@@ -8,15 +8,15 @@ full Microsoft MarkItDown project structure.
 
 ## Install
 
-It needs Python 3.9 or newer and `pdftotext` from Poppler, and no Python
-packages:
+It needs Python 3.9 or newer and Poppler's `pdftotext` and `pdftocairo`
+(both in the same package), and no Python packages:
 
 ```bash
 sudo apt install poppler-utils   # Debian and Ubuntu
 brew install poppler             # macOS with Homebrew
 ```
 
-When `pdftotext` is missing, the script says so and names the package.
+When one of them is missing, the script says so and names the package.
 
 ## Use
 
@@ -49,15 +49,20 @@ python3 impactdown.py
 
 - Normal PDFs with selectable text
 - Multi-page PDFs
-- Text lined up in columns (tables, forms, multi-column pages), kept as it is
-  in a fenced `text` block so the columns stay readable
+- Tables drawn with ruling lines, converted to GitHub-style Markdown tables
+  (found from the lines `pdftocairo -svg` draws, cell text from the word
+  positions `pdftotext -bbox-layout` gives)
+- Other text lined up in columns (borderless tables, forms, multi-column
+  pages), kept as it is in a fenced `text` block so the columns stay readable
 
 ## Limits
 
 - Scanned/image-only PDFs need OCR, which is intentionally not included in v1.
 - Markdown cannot perfectly preserve arbitrary PDF layout.
-- Tables are not turned into Markdown table syntax; they stay as lined-up text
-  and may need manual cleanup after conversion.
+- Only tables with drawn ruling lines become Markdown tables; a table without
+  them stays as lined-up text. Merged cells leave empty cells beside them, and
+  text placed beside a ruled table (not above or below it) is left out.
+- Complex tables may need manual cleanup after conversion.
 
 ## License
 
