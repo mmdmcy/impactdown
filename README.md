@@ -1,69 +1,72 @@
 # ImpactDown
 
-Codename: ImpactDown.
+ImpactDown converts a PDF with selectable text into a Markdown file. It runs locally with Python and Poppler's `pdftotext` and `pdftocairo`, and does not use OCR, cloud services or language models.
 
-A small local-only Python script for converting a selectable-text PDF into a
-Markdown file. It deliberately avoids Azure, MCP, cloud APIs, LLMs, OCR, and the
-full Microsoft MarkItDown project structure.
+
+## Layout
+
+- `impactdown.py`: The whole program. It is one file, and it uses only the Python standard library.
+- `README.md`, `LICENSE`: Project information.
+
+
+## Status
+
+| Check                                                                    | Linux | macOS | Windows |
+|--------------------------------------------------------------------------|-------|-------|---------|
+| Parse of `impactdown.py` with the `ast` module, Python 3.13          | Y     | N     | N       |
+| `python3 impactdown.py --help`                                           | Y     | N     | N       |
+| Conversion of a generated one-page PDF with a ruled table to Markdown     | Y     | N     | N       |
+
+N: not run there. The check PDF was made for the test and is not in the repository.
+
 
 ## Install
 
-It needs Python 3.9 or newer and Poppler's `pdftotext` and `pdftocairo`
-(both in the same package), and no Python packages:
+It needs Python 3.9 or newer and Poppler's `pdftotext` and `pdftocairo`, which come in one package:
 
-```bash
+```sh
 sudo apt install poppler-utils   # Debian and Ubuntu
 brew install poppler             # macOS with Homebrew
 ```
 
-When one of them is missing, the script says so and names the package.
+The script says which tool is missing and names the package.
+
 
 ## Use
 
-Convert a PDF and write `document.md` next to it:
-
-```bash
+```sh
 python3 impactdown.py /path/to/document.pdf
 ```
 
-Choose the output file:
+This writes `document.md` next to the PDF. To choose the output file:
 
-```bash
+```sh
 python3 impactdown.py /path/to/document.pdf -o /path/to/document.md
 ```
 
-Or edit the constants at the top of `impactdown.py`:
+Without a PDF argument, the script reads `INPUT_PDF` and `OUTPUT_MD` from the constants at the top of `impactdown.py`.
 
-```python
-INPUT_PDF = "input.pdf"
-OUTPUT_MD = None
-```
 
-Then run:
+## Conversion
 
-```bash
-python3 impactdown.py
-```
+- Each page starts with a `<!-- Page N -->` comment, so the text can be traced to its page.
+- A table with drawn ruling lines becomes a GitHub-style Markdown table. The lines come from `pdftocairo -svg`, and the cell text from the word positions of `pdftotext -bbox-layout`.
+- Other text lined up in columns is kept as it is, in a fenced `text` block, so the columns stay readable.
 
-## What It Handles
-
-- Normal PDFs with selectable text
-- Multi-page PDFs
-- Tables drawn with ruling lines, converted to GitHub-style Markdown tables
-  (found from the lines `pdftocairo -svg` draws, cell text from the word
-  positions `pdftotext -bbox-layout` gives)
-- Other text lined up in columns (borderless tables, forms, multi-column
-  pages), kept as it is in a fenced `text` block so the columns stay readable
 
 ## Limits
 
-- Scanned/image-only PDFs need OCR, which is intentionally not included in v1.
-- Markdown cannot perfectly preserve arbitrary PDF layout.
-- Only tables with drawn ruling lines become Markdown tables; a table without
-  them stays as lined-up text. Merged cells leave empty cells beside them, and
-  text placed beside a ruled table (not above or below it) is left out.
-- Complex tables may need manual cleanup after conversion.
+- Scanned or image-only PDFs need OCR, which is not included.
+- Markdown cannot keep every layout of a PDF.
+- Only tables with ruling lines become Markdown tables. Merged cells leave empty cells, and text beside a ruled table, rather than above or below it, is left out.
+- Complex tables may need manual cleanup.
+
+
+## TODO
+
+- OCR for scanned PDFs, as a separate step.
+
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
